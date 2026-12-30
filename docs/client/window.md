@@ -277,7 +277,8 @@ clipboard worker.
   starting with the first event. The list stops when the pixel events
   stop. A zero-delta release event leaves it where it is, unless Kinetic
   scrolling is on (`flick::set_kinetic`): a swipe still moving then coasts,
-  slowing to rest, until a press or another scroll. Reduce Motion stops
+  slowing to rest, until a press or another scroll. A flick the same way
+  during a coast adds to its speed. Reduce Motion stops
   that too. What's inside
   a list gets the wheel event first (a field, a smaller list), unless
   the same input keeps scrolling with the pointer where it was within

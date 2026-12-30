@@ -42,6 +42,8 @@ const FLING_DECAY: f32 = 0.325;
 /// a second.
 const FLING_LEAST: f32 = 100.0;
 const FLING_END: f32 = 20.0;
+/// How soon after catching a fling a swipe must lift to add its speed.
+const CARRY_LIFE: Duration = Duration::from_millis(500);
 /// The fastest a fling starts.
 const FLING_MOST: f32 = 8000.0;
 
@@ -217,6 +219,8 @@ pub struct Flick {
     glides: [Option<Glide>; 2],
     /// The touchpad's recent moves, kept while kinetic scrolling is on.
     swipe: Vec<(Instant, Vector)>,
+    /// When the current swipe caught a fling, and how fast it was going.
+    carry: Option<(Instant, Vector)>,
     /// When it last scrolled, where the pointer was, and what moved it.
     last_scroll: Option<(Instant, Point, ScrollKind)>,
     /// When the wheel's last notch came, the recent notches, each weighing
@@ -297,6 +301,19 @@ impl Flick {
         if !allowed(delta, rooms) {
             return Outcome::IGNORED;
         }
+        // Only a gesture's first move still finds the fling running.
+        if self.swipe.is_empty() {
+            let speed = |glide: Option<Glide>| {
+                let running = |glide: &Glide| {
+                    glide.fling && now.saturating_duration_since(glide.start) < glide.duration
+                };
+                glide.filter(running).map_or(0.0, |glide| {
+                    glide.remaining(now) / FLING_DECAY + FLING_END.copysign(glide.distance)
+                })
+            };
+            let [x, y] = self.glides.map(speed);
+            self.carry = Some((now, Vector::new(x, y)));
+        }
         self.stop();
         self.notches = None;
         self.last_scroll = Some((now, at, ScrollKind::Touchpad));
@@ -314,6 +331,11 @@ impl Flick {
     /// the next touchpad gesture go to the list's contents first.
     pub fn end_touchpad(&mut self, now: Instant) {
         let swipe = std::mem::take(&mut self.swipe);
+        let carried = self
+            .carry
+            .take()
+            .filter(|(caught, _)| now.saturating_duration_since(*caught) <= CARRY_LIFE)
+            .map_or(Vector::ZERO, |(_, speed)| speed);
         if let (Some((first, _)), Some((last, _))) = (swipe.first(), swipe.last()) {
             let span = last.saturating_duration_since(*first);
             if span >= SWIPE_SPAN && now.saturating_duration_since(*last) <= SWIPE_STALE {
@@ -321,11 +343,18 @@ impl Flick {
                 let moved = swipe[1..]
                     .iter()
                     .fold(Vector::ZERO, |sum, (_, delta)| sum + *delta);
-                let glide = |distance: f32| {
-                    let speed = (distance / span.as_secs_f32()).clamp(-FLING_MOST, FLING_MOST);
-                    (speed.abs() >= FLING_LEAST).then(|| Glide::fling(now, speed))
+                let glide = |distance: f32, carried: f32| {
+                    let mut speed = distance / span.as_secs_f32();
+                    if speed.abs() < FLING_LEAST {
+                        return None;
+                    }
+                    // Flicks the same way build up speed.
+                    if speed * carried > 0.0 {
+                        speed += carried;
+                    }
+                    Some(Glide::fling(now, speed.clamp(-FLING_MOST, FLING_MOST)))
                 };
-                self.glides = [glide(moved.x), glide(moved.y)];
+                self.glides = [glide(moved.x, carried.x), glide(moved.y, carried.y)];
             }
         }
         if let Some((_, _, ScrollKind::Touchpad)) = self.last_scroll {
@@ -591,5 +620,37 @@ mod tests {
         // 2000 px a second, decaying over 0.325 s.
         assert!((flung - (2000.0 - 20.0) * 0.325).abs() < 1.0, "{flung}");
         assert_eq!(held, 0.0, "fingers stopped before the lift");
+    }
+
+    /// Flicks down, then `gap` ms into the coast flicks again, `step` px
+    /// every 10 ms, and says how far that second lift coasts.
+    fn coast_again(gap: u64, step: f32) -> f32 {
+        let start = Instant::now();
+        let mut flick = Flick::default();
+        let mut swipe = |from: u64, step: f32, flick: &mut Flick| {
+            for index in 0..5 {
+                let now = start + ms(from + index * 10);
+                flick.touchpad(now, Vector::new(0.0, step), AT, rooms(5000.0));
+            }
+            let lift = start + ms(from + 48);
+            flick.end_touchpad(lift);
+            lift
+        };
+        swipe(0, 20.0, &mut flick);
+        let lift = swipe(48 + gap, step, &mut flick);
+        run(&mut flick, lift, 16, 4000, 5000.0) - 5000.0
+    }
+
+    #[test]
+    fn a_flick_during_a_coast_the_same_way_builds_speed() {
+        set_kinetic(true);
+        let stacked = coast_again(100, 20.0);
+        let back = coast_again(100, -20.0);
+        let rested = coast_again(3000, 20.0);
+        set_kinetic(false);
+        let single = (2000.0 - 20.0) * 0.325;
+        assert!(stacked > 1.5 * single, "{stacked}");
+        assert!((back + single).abs() < 1.0, "{back}");
+        assert!((rested - single).abs() < 1.0, "{rested}");
     }
 }
