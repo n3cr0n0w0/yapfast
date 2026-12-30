@@ -627,7 +627,7 @@ mod tests {
     fn coast_again(gap: u64, step: f32) -> f32 {
         let start = Instant::now();
         let mut flick = Flick::default();
-        let mut swipe = |from: u64, step: f32, flick: &mut Flick| {
+        let swipe = |from: u64, step: f32, flick: &mut Flick| {
             for index in 0..5 {
                 let now = start + ms(from + index * 10);
                 flick.touchpad(now, Vector::new(0.0, step), AT, rooms(5000.0));
